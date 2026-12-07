@@ -1087,3 +1087,54 @@ rap03 建立 `ZI_RAP03_UMTEST` 時完全沒有做 UI Annotation（當時重點�
   - 兩者都不是，再 `SELECT COUNT(*)` 看筆數：本系統 `VBUK`／`VBUP`／`KONV` 是透明表、無 Proxy、0 筆（資料已改存 `VBAK` 等／`PRCD_ELEMENTS`）。`MLIT` 仍有 693 筆，跟官方 FAQ「已併入 ACDOCA」的說法不一致，講義沒寫進去。
 - **`datapreview/freestyle` 的 SQL 單一行太長會被誤判**：一行塞 40 個表名的 `IN (...)` 報 `The text literal "..." is longer than 255 characters`；把 SQL 拆成多行送出即可。
 - **空值的 XML 是自我封閉的 `<dataPreview:data/>`**：只抓 `<dataPreview:data>值</dataPreview:data>` 會漏掉空值，各欄位筆數對不上、結果錯位（這次差點把 `VIEWREF` 對錯表）；解析時要把 `<dataPreview:data/>` 也算成一個空字串。
+
+## 64. VS Code「SAP ABAP ADT」Extension 內建 MCP Server（`sap-abap-adt`，2611 版）全工具實測：舊版的 curl 繞道做法幾乎都用不到了（2026-12-08 實測）
+
+**背景**：SAP 官方 VS Code Extension 內建的 MCP Server，`.mcp.json` 裡叫 `sap-abap-adt`，工具名稱一律 `mcp__sap-abap-adt__abap_*`。跟前面第 1～63 節的 `sap-adt`（Eclipse Plugin＋`adt-rfc-bridge`）是**完全不同的兩套**，工具名稱、參數、限制都不一樣，不能互相套用。
+
+### 64.1 連線與存取限制
+
+- `abap_destination_list` 列出 Extension 裡已登入的連線。實測當下只有一個：**`S4D_400_SY03_EN_2303`**（系統 S4D、Client 400、使用者 SY03，服務 URL 主機 `S4202300-01.itts.com.tw:44300`，推測是 S/4HANA 2023，未查證）。**這不是課程一直用的 1909 系統（Client 130）**，系統上沒有任何課程物件；要操作課程物件得先在 Extension 裡登入那套系統。
+- 其他工具都回 `Destination access denied ... not permitted by the current ADT MCP Server access restrictions preferences` 時，是 VS Code 設定擋的，跟 SAP 權限無關。設定在 VS Code Settings 搜尋 `adt`：
+  - `Adt › Mcp Server: Access Restrictions Enabled`：勾選時只放行下一項列出的連線和套件；**不勾＝全部放行**
+  - `Adt › Mcp Server: Access Restrictions`：`destinations`、`packages-objectChanges` 兩欄，逗號分隔、`*` 代表全部（套件限制只管建立和修改物件）
+  - 改完要 `Developer: Reload Window` 才生效
+- 同一頁有 MCP Server 的 Bearer Token（啟動時自動產生），截圖分享前要注意。
+- **`.claude/settings.json` 權限分類（2026-12-08 補上，比照第 9 節原則）**：
+  - **allow**：唯讀工具（搜尋、讀檔、檔案清單、document symbols、AFF 規格、可建立類型、`list_actions`、Feed、OData 服務資訊、RAP 產生器清單／Schema、傳輸請求查詢與 Diff、ATC 結果、ABAP Unit），以及可逆的日常開發工具 `abap_object_check`／`abap_object_activate`／`abap_object_edit_file`／`abap_object_validate_creation`／`abap_object_create`（理由同第 9 節：可以重寫、重新啟用，仍維持「動作前在對話中列出內容」的習慣）
+  - **ask**：`abap_atc_run_start`（同舊版 `sap_atc_run`，有執行成本）、`abap_atc_quickfixes_apply`、`abap_atc_ai_start_fix`（一次改多個物件）、`abap_atc_exemption_request`（會送申請給審核人）、`abap_objects_generator_run`（一次建一批物件）、`abap_object_run_action`（Publish 會讓服務在執行期生效）、`abap_transport_create_request`（建了要人工清理）
+  - **deny**：這一版沒有刪除物件、釋放傳輸請求的工具，所以沒有新增項目；若之後版本出現，要先用 `ToolSearch` 確認實際名稱再加進 deny
+
+### 64.2 工具清單與實測結果（全部 ✅）
+
+| 類別 | 工具 | 說明 |
+|---|---|---|
+| 搜尋 | `abap_repository_search_object` | `*` 萬用字元，可篩物件類型和套件；舊版 `sap_search_object` 永遠回 0 筆的問題沒有了 |
+| 讀取 | `abap_object_read_file` | 可用物件名＋類型或 AFF 檔名（如 `zcl_x.clas.testclasses.abap`），`version` 可選 `ACTIVE`／`INACTIVE`／`WORKING_AREA` |
+| 讀取 | `abap_object_list_file_uris` | 列出物件所有檔案（類別的 definitions／implementations／macros／testclasses／json） |
+| 讀取 | `abap_object_get_document_symbols` | 類別／介面的方法、屬性清單，附起訖行號和可見性 |
+| 編輯 | `abap_object_edit_file` | 「舊字串換新字串」，`oldString` 要唯一；空檔用 `oldString=""`；正式套件帶 `transportNumber`；**改完不會自動啟用**。Test Class Include、Local Types Include、DDIC 表的 DDL（`.tabl.ddic`）都能直接改 |
+| 檢查 | `abap_object_check` | 語法檢查，回 `Check successful`；舊版 `sap_syntax_check` 一律 500 的問題沒有了 |
+| 啟用 | `abap_object_activate` | 回 `Activation successful`；**沒有殘留鎖 403**，第 5／36 節的 `sap_lock`→`sap_unlock`→curl activation 流程不需要了 |
+| 建立 | `abap_repository_list_creatable_types` → `abap_object_get_creatable_type_detail` → `abap_object_validate_creation` → `abap_object_create` | 可建 37 種物件（含 DCLS、BDEF、DDLX、SRVD、SRVB、ENQU、NROB、MSAG、ENHO/ENHS BAdI、DEVC），只有 FUGR/I、SAJC、SRVC、BDEF 擴充不支援。`objectContent` 是 JSON（`packageName`／`name`／`description`），不含原始碼；`$TMP` 的 `transportRequestNumber` 給空字串 |
+| ATC | `abap_atc_run_start` → `abap_atc_run_get_result` | 回每筆 finding 的 priority、檢查名稱、是否有 AI／一般 Quick Fix。預設檢查變式會檢查 ABAP Cloud 語言版本，傳統 `REPORT`／`WRITE` 會被列成 Priority 1 |
+| ATC 延伸 | `abap_atc_quickfixes_apply`、`abap_atc_ai_start_fix`／`_get_fix_result`、`abap_atc_exemption_*` | 本次未實際執行（測試的 finding 都沒有可用修正） |
+| ABAP Unit | `abap_unit_run_tests` | 回逐方法通過／失敗，失敗附預期值／實際值／Include 行號。**SAP 自己的測試類別不能在客戶系統跑**（回 `No executable tests found ... SAP-owned tests cannot run`），要用自建類別測 |
+| RAP 產生器 | `abap_objects_generator_list` → `_get_schema` → `_run` | 有 `uiservice`（OData UI Service）、`webapiservice`（Web API）兩種，都以一張資料表為基礎。`_get_schema` 回傳的 `referenceContent` 已帶好預設名稱，`metadata.package` 填套件就能直接送 `_run`。一次產生 9 個物件（CDS 兩層、BDEF 兩個、實作類別、Draft 表、DDLX、SRVD、SRVB），全部啟用好 |
+| 物件動作 | `abap_object_list_actions` → `abap_object_run_action` | Service Binding 有 `odatav4publish`／`odatav4unpublish`／`odatav2publish`／`odatav2unpublish`，payload 給 `{}`。**Publish 一次成功**——第 40.9 節「Service Binding 一定要在 Eclipse 精靈建、手動 Publish」的限制，在這個工具鏈下不成立（Binding 由 RAP 產生器建立；用 `abap_object_create` 建 SRVB 再發布還沒測） |
+| OData 服務 | `abap_business_service_list` → `abap_business_service_get_info` | 前者看 `isPublished`，後者回服務 URL 和 Entity Set |
+| 傳輸請求 | `abap_transport_get_request` | 回該物件或套件是否需要傳輸請求、可用的傳輸請求清單 |
+| 傳輸請求 | `abap_transport_create_request` | 回新的傳輸請求號碼（如 `S4HK902839`）。建出來要人工清理，**執行前要先問使用者** |
+| 傳輸請求 | `abap_transport_get_unified_diff` | 整張傳輸請求的 unified diff（`--- old`／`+++ new`／`@@`），分批處理（`next_cursor`），適合釋放前檢查 |
+| Feed | `abap_feed_get_schema` → `abap_feed_query` | Dump、System Messages、Gateway Error Log、RAP Contract Check Violations、EEE Error Log。Dump 回傳很大（3 筆就超過 5 萬字元），要用 `maxNumber` 和 FQL 篩選 |
+
+**沒有的工具**：刪除物件、釋放傳輸請求、執行程式（沒有 `programrun` 對應工具）、SQL／Data Preview 查詢。
+
+### 64.3 這套系統（S4D）的語言版本
+
+RAP 產生器產生的 BDEF 是 `strict ( 2 )`、`with draft`、`etag master`、`field ( readonly : update )`，CDS 是 view entity——全是第 40／55 節記載「1909 系統不支援」的新式語法。要在這套系統教 Cloud／新式 RAP 語法不需要繞道；但它跟課程那套 1909 的語法版本不同，課程教材的「本系統要用舊語法」結論不能套用到這裡。
+
+### 64.4 本次測試殘留物件（S4D／Client 400）
+
+- `$TMP`：`ZR_MCP2611_TEST`、`ZCL_MCP2611_CALC`、`ZMCP2611_BOOK`，以及產生器產生的 `ZR_MCP2611_BOOK`（DDLS／BDEF）、`ZBP_R_MCP2611_BOOK`、`ZMCP2611_BOOK_D`、`ZC_MCP2611_BOOK`（DDLS／BDEF／DDLX）、`ZUI_MCP2611_BOOK_O4`（SRVD／SRVB，**已 Publish**）
+- 套件 `Z001`：`ZR_MCP2611_TR`，掛在傳輸請求 `S4HK902839`（未釋放），不需要時由使用者在 SE01／SE09 與 SE38 清理
