@@ -57,7 +57,13 @@
     "deny": [
       "mcp__sap-adt__sap_delete_object",
       "mcp__sap-adt__sap_transport_release",
-      "mcp__sap-adt__sap_transport_delete"
+      "mcp__sap-adt__sap_transport_delete",
+      "mcp__vsp-btp__DeleteObject",
+      "mcp__vsp-btp__ReleaseTransport",
+      "mcp__vsp-btp__DeleteTransport",
+      "mcp__vsp-btp__RenameObject",
+      "mcp__vsp-btp__UI5DeleteApp",
+      "mcp__vsp-btp__UI5DeleteFile"
     ]
   }
 }

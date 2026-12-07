@@ -1138,3 +1138,42 @@ RAP 產生器產生的 BDEF 是 `strict ( 2 )`、`with draft`、`etag master`、
 
 - `$TMP`：`ZR_MCP2611_TEST`、`ZCL_MCP2611_CALC`、`ZMCP2611_BOOK`，以及產生器產生的 `ZR_MCP2611_BOOK`（DDLS／BDEF）、`ZBP_R_MCP2611_BOOK`、`ZMCP2611_BOOK_D`、`ZC_MCP2611_BOOK`（DDLS／BDEF／DDLX）、`ZUI_MCP2611_BOOK_O4`（SRVD／SRVB，**已 Publish**）
 - 套件 `Z001`：`ZR_MCP2611_TR`，掛在傳輸請求 `S4HK902839`（未釋放），不需要時由使用者在 SE01／SE09 與 SE38 清理
+
+## 65. `abap-remote-fs`（VS Code「ABAP FS」Extension 的 MCP Server）在 1909 系統實測（2026-12-08，連線 `SAP_Bridge`＝Client 130）
+
+- **前提**：要先在 VS Code 執行「ABAP FS: Connect to an SAP system」連上，否則所有工具都回 `is not accessible`。`abapfs_get_configured_systems` 列出 `SAP_Bridge`（課程用 1909）、`ABAP_CLOUD` 兩個設定。
+- **唯讀全部可用**：系統資訊、`abapfs_search_objects`、`abapfs_get_object_source`（**Include 直接讀得到**，可指定行數、`version`、類別單一方法）、`abapfs_search_object_source`（regex）、`abapfs_find_usages`、`abapfs_get_version_history`、`abapfs_analyze_dumps`（ST22）、`abapfs_get_object_transport_status`、`abapfs_run_unit_tests`。
+- **🏆 `abapfs_run_sql_query` 可以查真實資料**（舊 `sap_sql_query` 一律回空，第 3 節）；`displayMode=internal` 時 `rowRange` 必填，`UP TO n ROWS` 無效，改用 `maxRows`。
+- **寫入**：`abapfs_create_object`（`$TMP` 不需傳輸請求）、`replace_string_in_abap_object`（自己鎖／存檔／解鎖，寫入後讀 `version=inactive` 確認）、`get_abap_diagnostics`（語法錯誤附行號）都正常。
+- **⚠️ `abapfs_activate_object` 對 `ZR_ARFS_TEST` 啟用不了**：`get_inactive_objects` 清單裡始終沒有這支程式，不管是剛建立、從未啟用過，還是已經啟用過後又修改；`activate` 回「None of the requested objects are currently inactive」，但 active 版本其實是舊的。工具只收清單裡出現的 `adt://` URL，沒有別的入口。
+  - **Workaround**：對該物件執行 `abapfs_run_unit_tests`。工具會先啟用未啟用的修改再跑測試，就算沒有測試類別（回「No test classes found」）也已經完成啟用。之後讀 `version=active` 確認。兩次實測都成功。
+  - 副作用：對任何物件跑 `abapfs_run_unit_tests` 都會啟用它的半成品，對別人的物件不要亂跑。
+- **❌ `abapfs_manage_text_elements` 在 1909 不能用**：寫入（create／update）鎖定時回 HTTP 404；讀取把 404 吞掉，顯示成「0 筆」，容易誤判成程式沒有文字元素。跟第 8 節結論一致：1909 沒有文字元素的 ADT API，Text Symbol／Selection Text 仍只能在 SE38 維護。
+- 殘留測試物件：`$TMP` 的 `ZR_ARFS_TEST`，不需要時在 SE38 刪除。
+
+## 66. VSP（vibing-steampunk，`vsp-btp`）2.38.1 對照知乎文章提的三個 bug（2026-12-08 查證）
+
+- 本機 `C:\Tools\vsp\vsp.exe`＝**2.38.1**（commit `a75fbfd`，2026-04-07），`SAP_URL` 指向 `adt-rfc-bridge`（`127.0.0.1:8410`）→ 1909 Client 130。上游最新是 v2.62.1（2026-11-16）。
+- **① CreateObject 沒用 stateful 造成 423**：2.38.1 的 LOCK／source PUT／UNLOCK 已經帶 `Stateful: true`（註解寫 issue #88）；CreateObject 沒有，**上游最新版也沒加**（CreateObject 的 POST 不會用到 lock handle）。實測 `WriteSource`（create）＋`EditSource`＋`LockObject`／`UnlockObject` 都成功，沒有 423。上游把 423 這類問題統一歸到 issue #91，**#91 仍是 open**：跨 MCP tool call 的 lock window（#169）還沒修。
+- **② NoModification 誤判**：2.38.1 **沒有**這段檢查，是後來的版本才加，上游已改成「LOCK 沒回 lock handle 才報錯」。另外 bridge 的 LOCK 回應根本沒有 `MODIFICATION_SUPPORT` 欄位，本環境不會觸發。
+- **③ session cookie `SAP_SESSIONID_<SID>_<client>`**：2.38.1 的 `http.Client` 已有 cookie jar（`config.go`），會自動保存、重送所有 cookie。`extractSessionID` 只比對完整名稱 `SAP_SESSIONID`，上游最新版也一樣沒改。bridge 整個流程不發 cookie，本環境不會觸發。
+- 結論：文章的修改是針對直連 SAP（A4H 等）的某些中間版本。本環境走 bridge，三個 bug 都不會出現；但如果改成直連 SAP，或升級到加了 NoModification 檢查、但還沒移除它的中間版本，要重新驗證。
+- 殘留測試物件：`$TMP` 的 `ZR_VSP_TEST`。
+- **2026-12-08 升級到 v2.62.1 後重測**（commit `c10a25c`，介面改成單一 `SAP` 工具＋`action` 參數）：`SAP()` 無參數會回連線狀態（`monica`／S4H Client 130／754）。`search`、`read`、`query`（**SQL 可查真實資料**，`SELECT ... FROM SCARR` 正常回列）、`edit`（自動 lock→寫入→啟用，沒有 423）、`create target=PROGRAM`（建立＋啟用一次完成）、`test`（ABAP Unit，`object_url` 參數）全部成功。寫入前會先做語法檢查，有錯就**不存檔**並回行號與錯誤訊息。`rfc` 系列（含 `op=run` 背景執行報表）直連 SAP Gateway `<host>:3300`，走 bridge 時 host 是 127.0.0.1、連不到，本環境無法使用。`delete` action 存在但未測（刪除屬高風險操作，要先問使用者）。新增殘留測試物件：`$TMP` 的 `ZR_VSP_TEST2`。
+- **2.38.1 → 2.62.1 工具清單比對**（直接對兩個 exe 送 MCP `tools/list`，舊版 `C:\Tools\vsp\vsp-2.38.1.exe` 還留著）：最大的差別是**預設模式從 focused（約 100 個獨立工具）改成 hyperfocused（只有 1 個 `SAP` 工具，用 `action` 分派）**；`.mcp.json` 沒帶 `--mode`，所以現在 Claude 只看得到 `SAP`。要回到多工具可加 `--mode focused`（98 個）或 `--mode expert`（148 個）。expert 對 expert 比較，真正新增的只有 `ActivateMultiple`（一次啟用多個互相依賴的物件）、`RecoverFailedCreate`（清理 CreateObject 失敗留下的殘骸）、`CreateIAMApp`／`CreateBusinessCatalog`／`AssignIAMAppToCatalog`（IAM App 與 Business Catalog，Cloud 授權用）和 `SAP` 本身；移除 `InstallAbapGit`、`InstallDummyTest`、`WriteDataElementLabels`。`SAP` 工具的 `create` 另外支援 DOMA／DTEL／STRUCT／APPEND／ENHO（Source Code Plug-in）／BADI_IMPL，`rfc` action 改成不需要 RFC SDK 的直連 Gateway（本環境連不到，見上一條）。
+- **2.62.1 `SAP` 工具 `create` 擴充功能在 1909 實測（2026-12-08）**：
+  - ✅ `DOMA`：固定值的說明文字有存進去（`DD07T` 確認）。✅ `DTEL`：四組標籤一次就存進去（`DD04T` 確認），不會遇到第 8 節「POST 之後標籤不會存、要再 lock+PUT」的問題，VSP 已經在工具內部處理掉。
+  - ✅ `STRUCT`、✅ `APPEND`（`extend type ... with ...`）：建立並啟用，`DD03L` 確認 Append 欄位已加進原結構。`read` 不支援 DOMA／DTEL，要確認內容就用 `query` 查字典表。
+  - ❌ `ENHO`（Source Code Plug-in）：`read target=ENHANCEMENT_OPTIONS` 列插入點正常，但建立時 `/sap/bc/adt/enhancements/enhoxhh` 回 415 Unsupported Media Type，跟第 23 節結論一致，1909 仍要在 GUI 建空殼。
+  - ❌ `BADI_IMPL`：VSP 打 `/sap/bc/adt/enhancements/enhoxhb`，1909 沒有這個 collection（404），跟第 25 節結論一致，仍要在 SE19 建。兩者失敗都沒有留下殘留物件。
+  - ⚠️ 低階 `create target=OBJECT`（`CLAS/OC`，不帶原始碼）建出來的類別是半成品：TADIR、`SEOCLASSDF` 有記錄，但連類別本身的 ADT 資源都回 500 `ExceptionResourceWrongData`，所以 `read`／`edit` 都不能用（`edit` 會說「不知道物件存不存在，不猜」）。救法：直接對 bridge 走 stateful LOCK → PUT `source/main` → UNLOCK，之後 VSP `edit` 就能正常寫入、啟用。這時 LOCK 回應裡出現 `MODIFICATION_SUPPORT=NoModification`，但 lock handle 正常，寫入也成功，可見這個欄位不代表不能寫。**建類別要用高階的 `create target=CLASS_WITH_TESTS`（`edit` 號稱 upsert、物件不存在會自動建立，但 2.62.1 沒有實測建類別），不要用低階的 `OBJECT`。**
+  - 殘留測試物件（`$TMP`）：`ZVSP_DOMA`、`ZVSP_DTEL`、`ZVSP_STRU`、`ZVSP_STRU_APP`、`ZCL_VSP_BADI`，加上之前的 `ZR_VSP_TEST`、`ZR_VSP_TEST2`。
+- **以前記錄為「GUI-only／要繞道」的項目，用 2.62.1 重測（2026-12-08，1909）**：
+  - ✅ **Message Class 訊息文字**：`create OBJECT MSAG/N` 帶 `messages` 一次寫好，`T100` 查得到。第 29 節「PUT 回 200 卻沒存」的問題已經解決，不必再到 SE91 補。
+  - ✅ **Function Group＋FM**：`create OBJECT FUGR/F`，再 `FUGR/FF`（帶 `parent_name`、`source`），建立並啟用；第 6 節舊工具回 400、要手動 POST 的問題已經不存在。
+  - ✅ **INCLUDE**：`create OBJECT PROG/I` 建空殼，再 `edit target="INCL ..."`（帶 `main_program`）寫入並啟用。第 5 節「啟用報 REPORT/PROGRAM statement is missing、要手動走 activation API」的問題沒有出現。`PROGDIR` 兩支都是 `STATE=A`。
+  - ❌ **Text Symbols／Selection Texts**：`i18n texts_set` 打 `/sap/bc/adt/textelements/programs/...` 回 404，跟第 8、65 節一致，仍要在 SE38 維護。`edit` 後回傳的 `hints` 會提醒哪些 `TEXT-xxx` 沒定義，算是有用的檢查。
+  - ❌ **有 Explicit Enhancement 的程式**：LOCK 仍回 405 `ExceptionResourceIsEnhanced`，這是 SAP 端的限制，跟第 26 節一致。
+  - ⚠️ **Service Binding Publish**：`edit target=PUBLISH_SERVICE` 對用 API 建的 `ZRAPT01_SB2` 回 `Service Definition is not available`，錯誤跟第 40.9 節完全相同，證實問題出在 Binding 本身缺少後端註冊，不是發布工具。對 Eclipse 精靈建的 `ZRAPT01_SB3`（本來就已發布）呼叫 PUBLISH 回 OK；經使用者同意後，對 `ZRAPT01_SB3` 跑 `UNPUBLISH_SERVICE`→`PUBLISH_SERVICE`，兩步都回 OK，每一步之後讀 Binding 確認 `published` 從 `false` 變回 `true`。結論：Binding 仍要用 Eclipse 精靈建，**建好之後的發布／取消發布可以交給 VSP**，不必再請使用者在 Eclipse 按 Publish。
+  - VSP 完全沒有對應功能、仍只能用 GUI 的：Search Help（SE11）、T-code 建立（SE93，VSP 只能 `read TRAN`）、Smartform／Style、CMOD／SMOD Project、Enhancement Spot 建立（SE18）、Authorization Object（SU21）、Number Range Object（SNRO）、SICF 節點、傳統 DDIC View、SM30 Table Maintenance Generator、Table Index（SE11）、ALE／IDoc Customizing（WE20/WE21/BD64/WE30/WE31/WE81 等，VSP 只能 `read IDOC`）、Key User Apps、PFCG、Service Binding 建立（Eclipse 精靈）。Data Element 標籤的事後修改（`write_labels`）VSP 自己說不支援、要用 SE11；但建立時一次帶好是可以的（見上一條）。
+  - 新增殘留測試物件（`$TMP`）：`ZVSP_MSG`、`ZVSP_FG`（含 `Z_VSP_FM`）、`ZR_VSP_TEST2_I01`；`ZR_VSP_TEST2` 改成有 PARAMETERS＋INCLUDE 的版本。
